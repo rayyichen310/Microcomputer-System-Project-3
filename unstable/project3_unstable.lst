@@ -1,0 +1,522 @@
+2023-06-17(6)_Proj-3_3_不穩                                                                                               PAGE 1
+                         1     ; 此程式是111學年第二學期 Third Project
+                         2     ;
+                         3     ;
+                         4
+                         5
+  0090                   6             LCD_RS  EQU     P1.0    ;0: instruction register, and 1: data register
+  0091                   7             LCD_RW  EQU     P1.1    ;0: Write, 1: Read
+  0092                   8             LCD_E   EQU     P1.2    ;Enable, active high to enable operations.
+  00A0                   9             LCD_DATA EQU    P2      ;data or instruction
+                        10
+020A AA                 11     RO:     DB      0AAH
+                        12
+                        13             ORG     00H
+0000 020030             14             JMP     MAIN
+                        15
+                        16     ;ISR for INT0(8 bytes 0003H-000AH)
+                        17             ORG     0003H
+0003 020200             18             LJMP    ISR_INT0
+                        19
+                        20     ;主程式開始
+                        21             ORG     30H
+                        22
+                        23     ;PSW.5是可以用於User的general purpose, 在此程式內我們用 PSW.5=0 或 PSW.5=1
+                        24     ;來判定 stop-watch 是"paused" 或是"running"
+                        25     ;PSW.5=0 => "paused", PSW.5=1 => "running"
+                        26
+0030 C2D5               27     MAIN:   CLR     PSW.5   ;設定PSW.5初始值為0
+0032 C2D1               28             CLR     PSW.1
+                        29
+                        30     ;       MOV     B,#30H  ;test code  for display interrupt number, removed
+                        31
+                        32     ;設定 External Interrupt0 (INT0)
+0034 D288               33             SETB TCON.0     ;設定INT0 為 edge-triggered interrupt
+                        34     ;       MOV IE, #10000001B      ;enable External Interrupt0
+0036 D2AF               35             SETB IE.7       ;EA = 1, global enable
+0038 D2A8               36             SETB IE.0       ;enable External Interrupt0,INT0 (P3.2)
+                        37
+                        38     ;設定 timer 0
+                        39     ;設定C/T =0, as Timer, input from internal system clock
+                        40     ;GATE =0, the timer is enabled whenever the TR0 control bit is set
+                        41     ;設定 M1=0, M0=1 => Timer 0 為Mode 1
+003A 758901             42             MOV     TMOD,#00000001B ;TIMER 0, MODE 1, GATE = 0,C/T = 0
+003D C28D               43             CLR     TF0             ;Clear timer 0 flag
+                        44
+                        45     ;設定 1602 LCD Display
+003F C291               46             CLR     LCD_RW          ;ground the RW pin in LCD
+                        47
+0041 7438               48             MOV     A, #00111000B   ;設定"Function Set" instruction
+0043 120112             49             CALL    WR_IR           ;LCD為8 bits,2 lines display,5x8 font
+0046 740C               50             MOV     A, #00001100B   ;設定"Display On/Off Control" instruction
+0048 120112             51             CALL    WR_IR           ;D=1 =>display on,C=0 =>cursor off,
+                        52                                     ;B=0 =>cursor blink off
+004B 7406               53             MOV     A, #00000110B   ;設定"Entry Mode Set" instruction
+004D 120112             54             CALL    WR_IR           ;I/D=1 =>寫入資料到LCD時,Cursor向右移動
+                        55                                     ;S=0 =>no display shift
+0050 7401               56             MOV     A, #00000001B   ;設定"Clear Display" instrustion
+0052 120112             57             CALL    WR_IR           ;clear LCD display,LCD DDRAM address=OOH,
+                        58                                     ;cursor位置為line one最左邊
+0055 7D01               59             MOV     R5,#1           ;延遲一些時間使LCD達穩定狀態
+0057 120134             60             CALL    DELAY
+                        61
+                        62     ;將00:00:00顯示在LCD bottom line最右邊
+005A 74C8               63             MOV     A,#11001000B    ;設定DDRAM address為48H
+005C 120112             64             CALL    WR_IR
+005F 7430               65             MOV     A,#30H
+0061 120123             66             CALL    WR_DR           ;顯示0xxxxxxx
+0064 7430               67             MOV     A,#30H
+0066 120123             68             CALL    WR_DR           ;顯示00xxxxxx
+0069 743A               69             MOV     A,#':'
+006B 120123             70             CALL    WR_DR           ;顯示00:xxxxx
+006E 7430               71             MOV     A,#30H
+0070 120123             72             CALL    WR_DR           ;顯示00:0xxxx
+0073 7430               73             MOV     A,#30H
+0075 120123             74             CALL    WR_DR           ;顯示00:00xxx
+0078 743A               75             MOV     A,#':'
+007A 120123             76             CALL    WR_DR           ;顯示00:00:xx
+007D 7430               77             MOV     A,#30H
+007F 120123             78             CALL    WR_DR           ;顯示00:00:0x
+0082 7430               79             MOV     A,#30H
+0084 120123             80             CALL    WR_DR           ;顯示00:00:00
+                        81
+                        82     ;Start running 碼表
+                        83     ;設定R0為處理1/100秒位置的顯示數目的暫存器
+                        84     ;以此類推R1為處理1/10秒位置的顯示數目的暫存器
+                        85     ;以此類推R2為處理個位數秒位置的顯示數目的暫存器
+                        86     ;以此類推R3為處理十位數秒位置的顯示數目的暫存器
+                        87     ;以此類推R4為處理個位數分鐘的位置的顯示數目的暫存器
+                        88     ;設定R0,R1,R2,R3,R4,A初始值為30H
+0087 7830               89     START:  MOV     R0,#30H
+0089 7930               90             MOV     R1,#30H
+008B 7A30               91             MOV     R2,#30H
+008D 7B30               92             MOV     R3,#30H
+008F 7C30               93             MOV     R4,#30H
+0091 7400               94             MOV     A,#0H
+                        95
+0093 90020A             96             MOV     DPTR,#RO
+0096 93                 97             MOVC    A,@A+DPTR
+0097 13                 98             RRC     A
+0098 F5F0               99             MOV     B,A
+                       100
+                       101     ;LOOP:  JB      PSW.5,LOOP1
+                       102
+                       103     ;       MOV     B,#30H          ;test code
+                       104     ;       JNB     PSW.5,LOOP
+                       105
+                       106     ;LOOP1: MOV     B,#30H
+                       107
+                       108
+                       109     ; 1/100 = 0.01ms = 10000微秒
+                       110     ; 1 machine cycle ~ 1.085微秒
+                       111     ; N = 10000/1.085 = 9216
+                       112     ; 所以 Timer 0 number of count = 65535-N+1 = 65535-9216+1 = 56320
+                       113     ; 56320 = DC00H
+                       114     ; Tomer 0, TH0= DCH, TL0 = 00H
+                       115
+009A 758A00            116     LOOP:   MOV TL0, #00H   ; TL0 = 00H, the low byte
+009D 758CDC            117             MOV TH0, #0DCH  ; TH0 = DCH, the high byte
+                       118
+                       119     ;       MOV TL0, #0F0H  ; TL0 = F0H, the low byte (11.0592 MHz => DC00H)
+                       120     ;       MOV TH0, #0D8H  ; TH0 = D8H, the high byte (12 MHz => D8F0H)
+                       121
+00A0 D28C              122             SETB TR0        ; 啟動 Timer 0
+00A2 308DFD            123     AGAIN:  JNB TF0, AGAIN  ; 檢查 timer 0 flag 是否為1
+00A5 C28C              124             CLR TR0         ; 若為1,停止 Timer 0
+00A7 C28D              125             CLR TF0         ; 設定timer 0 flag為0 for 下一次1/100秒的計算
+                       126
+                       127     ;檢查PSW.5 bit是否為1
+                       128     ;若為1 => stop-watch is running
+                       129     ;若為0 => stop-watch is paused
+                       130     LOOP2:
+00A9 4006              131             JC      LOOP3
+                       132     ;       JB      PSW.5,LOOP3     ;若為1 => stop-watch is running
+                       133
+                       134     ;       MOV     R5,#1
+                       135     ;       CALL    DELAY
+00AB 7F32              136             MOV     R7,#50
+00AD DFFE              137             DJNZ    R7,$
+                       138
+                       139     ;       MOV     B,#30H          ;test code
+                       140
+                       141     ;       CLR     PSW.1
+                       142     ;       SETB IE.7
+                       143     ;       JNB     PSW.5,LOOP2     ;若為0 => stop-watch is paused
+                       144                                     ;並繼續檢查直到PSW.5經由按下user button
+                       145                                     ;產生 interrupt,改變PSW.5的值為1為止
+00AF 50F8              146             JNC     LOOP2
+                       147
+                       148     LOOP3:
+                       149     ;       MOV     B,#30H
+                       150     ;       CLR     C
+                       151     ;以下處理1/100秒位置的數字顯示
+00B1 74CF              152             MOV     A,#0CFH ;設定LCD DDRAM ADDR 為 4FH(1/100秒位置)
+                       153     ;       MOV     A,#11001111B ; SET DDRAM ADDR TO BE 4FH (1/100秒位置)
+00B3 3112              154             ACALL   WR_IR
+00B5 08                155             INC     R0      ;R0初始值=30H,R0=R0+1=>31H,32H,33H......,39H
+00B6 E8                156             MOV     A,R0
+00B7 3123              157             ACALL   WR_DR   ;顯示LCD位置4FH(1/100秒位置)的數字為1,2,3,,.......,9
+                       158
+                       159     ;       SETB IE.7
+                       160     ;       CLR     PSW.1
+                       161
+00B9 B83ADE            162             CJNE    R0,#3AH,LOOP    ;當顯示數字不為9時,跳回LOOP,重新再算下一個1/100秒
+                       163                                     ;當顯示數字為9時程式往下執行處理進位(1/10秒)事宜
+                       164
+00BC 74CF              165             MOV     A, #0CFH ;設定LCD DDRAM ADDR 為 4FH(1/100秒位置)
+00BE 3112              166             ACALL   WR_IR
+00C0 7430              167             MOV     A,#30H  ;將1/100秒位置歸0,並顯示出來
+00C2 3123              168             ACALL   WR_DR
+00C4 7830              169             MOV     R0,#30H ;將R0設回初始值30H,以便1/100秒位置的顯示能再從1開始顯示
+                       170
+                       171
+                       172
+                       173     ;LOOP2: JB      PSW.5,LOOP3
+                       174
+                       175     ;       MOV     B,#30H          ;test code
+                       176     ;       JNB     PSW.5,LOOP2
+                       177
+                       178     ;LOOP3: MOV     B,#30H
+                       179
+                       180     ;以下處理1/10秒位置的數字顯示
+00C6 74CE              181             MOV     A, #0CEH ;設定LCD DDRAM ADDR 為 4EH(1/10秒位置)
+00C8 3112              182             ACALL   WR_IR
+00CA 09                183             INC     R1      ;R1初始值=30H,R1=R1+1=>31H,32H,33H......,39H
+00CB E9                184             MOV     A,R1
+00CC 3123              185             ACALL   WR_DR   ;顯示LCD位置4EH(1/10秒位置)的數字為1,2,3,,.......,9
+00CE B93AC9            186             CJNE    R1,#3AH,LOOP    ;當顯示數字不為9時,跳回LOOP,重新再算下一個1/10秒
+                       187                                     ;當顯示數字為9時程式往下執行處理進位(個位數秒位置)事宜
+                       188
+00D1 74CE              189             MOV     A, #0CEH ;設定LCD DDRAM ADDR 為 4EH(1/10秒位置)
+00D3 3112              190             ACALL   WR_IR
+00D5 7430              191             MOV     A,#30H   ;將1/10秒位置歸0,並顯示出來
+00D7 3123              192             ACALL   WR_DR
+00D9 7930              193             MOV     R1,#30H  ;將R1設回初始值30H,以便1/10秒位置的顯示能再從1開始顯示
+                       194
+                       195     ;以下處理個位數秒位置的數字顯示
+00DB 74CC              196             MOV     A, #0CCH ;設定LCD DDRAM ADDR 為 4CH(個位數秒位置)
+00DD 3112              197             ACALL   WR_IR
+00DF 0A                198             INC     R2       ;R2初始值=30H,R2=R2+1=>31H,32H,33H......,39H
+00E0 EA                199             MOV     A,R2
+00E1 3123              200             ACALL   WR_DR    ;顯示LCD位置4CH(秒位置)的數字為1,2,3,,.......,9
+00E3 BA3AB4            201             CJNE    R2,#3AH,LOOP    ;當顯示數字不為9時,跳回LOOP,重新再算下一個秒
+                       202                                     ;當顯示數字為9時程式往下執行處理進位(十位數秒位置)事宜
+                       203
+00E6 74CC              204             MOV     A, #0CCH ;設定LCD DDRAM ADDR 為 4CH(個位數秒位置)
+00E8 3112              205             ACALL   WR_IR
+00EA 7430              206             MOV     A,#30H   ;將個位數秒位置歸0,並顯示出來
+00EC 3123              207             ACALL   WR_DR
+00EE 7A30              208             MOV     R2,#30H  ;將R2設回初始值30H,以便個位數秒位置的顯示能再從1開始顯示
+                       209
+                       210     ;以下處理十位數秒位置的數字顯示
+00F0 74CB              211             MOV     A, #0CBH ;設定LCD DDRAM ADDR 為 4BH(十位數秒位置)
+00F2 3112              212             ACALL   WR_IR
+00F4 0B                213             INC     R3       ;R3初始值=30H,R3=R3+1=>31H,32H,33H...,36H
+00F5 EB                214             MOV     A,R3
+00F6 3123              215             ACALL   WR_DR
+00F8 BB369F            216             CJNE    R3,#36H,LOOP    ;當顯示數字不為6時,跳回LOOP,重新再算下一個十位數秒
+                       217                                     ;當顯示數字為6時程式往下執行處理進位(個位數分位置)事宜
+                       218
+00FB 74CB              219             MOV     A, #0CBH ;設定LCD DDRAM ADDR 為 4BH(十位數秒位置)
+00FD 3112              220             ACALL   WR_IR
+00FF 7430              221             MOV     A,#30H   ;十個位數秒位置歸0,並顯示出來
+0101 3123              222             ACALL   WR_DR
+0103 7B30              223             MOV     R3,#30H  ;將R3設回初始值30H,以便位十數秒位置的顯示能再從1開始顯示
+                       224
+                       225     ;以下處理個位數分位置的數字顯示
+0105 74C9              226             MOV     A, #0C9H ;設定LCD DDRAM ADDR 為 49H(個位數分位置)
+0107 3112              227             ACALL   WR_IR
+0109 0C                228             INC     R4       ;R4初始值=30H,R4=R4+1=>31H,32H,33H
+010A EC                229             MOV     A,R4
+010B 3123              230             ACALL   WR_DR
+010D BC338A            231             CJNE    R4,#33H,LOOP    ;當顯示數字不為3時,跳回LOOP,重新再算下一個個位數分
+                       232                                     ;當顯示數字為3時程式結束,進入無限迴圈
+                       233
+                       234     ;       MOV     A, #0CFH ; SET DDRAM ADDR TO BE 4FH (1/100秒位置) to remove cursor
+                       235     ;       ACALL   WR_IR
+                       236
+0110 80FE              237             JMP     $
+                       238
+                       239     ;寫入"instruction"到LCD的Subroutine
+                       240     ;寫入"Data"到LCD DDRAM(Display Data RAM)的Subroutine
+                       241     ;需設定 P1.2(E)=1, P1.0(RS)=0, P1.1(R/W)=0
+                       242     ;LCD_RS EQU P1.0 ,0: instruction register, and 1: data register
+                       243     ;LCD_RW EQU P1.1 ,0: Write, 1: Read
+                       244     ;LCD_E  EQU P1.2, ;Enable, active high to enable operations.
+0112 C290              245     WR_IR:  CLR     LCD_RS
+0114 D292              246             SETB    LCD_E
+0116 F5A0              247             MOV     LCD_DATA, A
+0118 7F32              248             MOV     R7,#50
+011A DFFE              249             DJNZ    R7,$
+011C C292              250             CLR     LCD_E ; generate a falling edge signal on pin Enable
+011E 7F3C              251             MOV     R7,#60
+0120 DFFE              252             DJNZ    R7,$
+0122 22                253             RET
+                       254
+                       255     ;寫入"Data"到LCD DDRAM(Display Data RAM)的Subroutine
+                       256     ;需設定 P1.2(E)=1, P1.0(RS)=1, P1.1(R/W)=0
+                       257     ;LCD_RS EQU P1.0 ,0: instruction register, and 1: data register
+                       258     ;LCD_RW EQU P1.1 ,0: Write, 1: Read
+                       259     ;LCD_E  EQU P1.2, ;Enable, active high to enable operations.
+0123 D290              260     WR_DR:  SETB    LCD_RS
+0125 D292              261             SETB    LCD_E
+0127 F5A0              262             MOV     LCD_DATA, A
+0129 7F32              263             MOV     R7,#50
+012B DFFE              264             DJNZ    R7,$
+012D C292              265             CLR     LCD_E ; generate a falling edge signal on pin Enable
+012F 7F32              266             MOV     R7,#50
+0131 DFFE              267             DJNZ    R7,$
+0133 22                268             RET
+                       269
+                       270     ;此Subroutine設定總延遲時間為 0.0219秒 x (R5)
+                       271     ;延遲時間計算如下:
+                       272     ;1 machine cycle約1.085微秒
+                       273     ;延遲時間=>2 machine cycle x 100(R7) = 2x1.085微秒x100 = 0.000217秒
+                       274     ;延遲時間=>0.000217秒+1.085微秒x2(2指令:MOV,DJNZ)=(0.000217秒+0.000002.17秒)x92(R6)=0.0202秒
+0134 7E5C              275     DELAY:  MOV     R6,#92
+0136 7F64              276     DEL:    MOV     R7,#100
+0138 DFFE              277             DJNZ    R7,$
+013A DEFA              278             DJNZ    R6,DEL
+013C DDF6              279             DJNZ    R5,DELAY
+013E 22                280             RET
+                       281
+                       282
+                       283             ORG 200H
+                       284     ISR_INT0:
+                       285     ;       JB      PSW.1,OUT
+                       286     ;       SETB    PSW.1
+0200 E5F0              287             MOV     A,B
+0202 13                288             RRC     A
+0203 F5F0              289             MOV     B,A
+                       290
+                       291     ;       CLR IE.7
+                       292     ;       MOV     A,#0
+                       293
+                       294     ;       SETB    C
+                       295
+                       296
+                       297     ;       MOV     R7,#50
+                       298     ;       DJNZ    R7,$
+                       299     ;       MOV     R5,#1
+                       300     ;       CALL    DELAY
+                       301     ;       INC     B
+                       302     ;       MOV     A,#0C1H ; SET DDRAM ADDR TO BE 4FH
+                       303     ;       ACALL   WR_IR
+                       304     ;       MOV     A,B
+                       305     ;       ACALL   WR_DR
+                       306
+                       307     ;       CPL     PSW.5           ;2 BYTES
+                       308     ;       SETB IE.0
+0205 7D0F              309             MOV     R5,#15
+0207 3134              310             CALL    DELAY
+                       311     OUT:
+0209 32                312             RETI
+                       313     ;       JNB     PSW.1,HERE      ;3 BYTES
+                       314     ;       CLR     TR0             ;2 BYTES
+                       315     ;       LJMP    INT0
+                       316     ;HERE:  CPL     PSW.1           ;2 BYTES
+                       317     ;       RETI
+                       318
+                       319
+                       320             END
+ASSEMBLY COMPLETE, NO ERRORS FOUND, NO WARNINGS
+
+
+SYMBOL TABLE:
+??MCU_8051_IDE . . . . . . . . . . .  N  NUMB  8051H  NOT USED
+??VERSION. . . . . . . . . . . . . .  N  NUMB  0149H  NOT USED
+AC . . . . . . . . . . . . . . . . .  B  ADDR  00D6H  NOT USED
+ACC. . . . . . . . . . . . . . . . .  D  ADDR  00E0H  NOT USED
+ACSR . . . . . . . . . . . . . . . .  D  ADDR  0097H  NOT USED
+ADCF . . . . . . . . . . . . . . . .  D  ADDR  00F6H  NOT USED
+ADCLK. . . . . . . . . . . . . . . .  D  ADDR  00F2H  NOT USED
+ADCON. . . . . . . . . . . . . . . .  D  ADDR  00F3H  NOT USED
+ADDH . . . . . . . . . . . . . . . .  D  ADDR  00F5H  NOT USED
+ADDL . . . . . . . . . . . . . . . .  D  ADDR  00F4H  NOT USED
+AGAIN. . . . . . . . . . . . . . . .  C  ADDR  00A2H
+AUXR . . . . . . . . . . . . . . . .  D  ADDR  008EH  NOT USED
+AUXR1. . . . . . . . . . . . . . . .  D  ADDR  00A2H  NOT USED
+B. . . . . . . . . . . . . . . . . .  D  ADDR  00F0H
+BDRCON . . . . . . . . . . . . . . .  D  ADDR  009BH  NOT USED
+BDRCON_1 . . . . . . . . . . . . . .  D  ADDR  009CH  NOT USED
+BRL. . . . . . . . . . . . . . . . .  D  ADDR  009AH  NOT USED
+CCAP0H . . . . . . . . . . . . . . .  D  ADDR  00FAH  NOT USED
+CCAP0L . . . . . . . . . . . . . . .  D  ADDR  00EAH  NOT USED
+CCAP1H . . . . . . . . . . . . . . .  D  ADDR  00FBH  NOT USED
+CCAP1L . . . . . . . . . . . . . . .  D  ADDR  00EBH  NOT USED
+CCAP2H . . . . . . . . . . . . . . .  D  ADDR  00FCH  NOT USED
+CCAP3H . . . . . . . . . . . . . . .  D  ADDR  00FDH  NOT USED
+CCAP4H . . . . . . . . . . . . . . .  D  ADDR  00FEH  NOT USED
+CCAPL2H. . . . . . . . . . . . . . .  D  ADDR  00FCH  NOT USED
+CCAPL2L. . . . . . . . . . . . . . .  D  ADDR  00ECH  NOT USED
+CCAPL3H. . . . . . . . . . . . . . .  D  ADDR  00FDH  NOT USED
+CCAPL3L. . . . . . . . . . . . . . .  D  ADDR  00EDH  NOT USED
+CCAPL4H. . . . . . . . . . . . . . .  D  ADDR  00FEH  NOT USED
+CCAPL4L. . . . . . . . . . . . . . .  D  ADDR  00EEH  NOT USED
+CCAPM0 . . . . . . . . . . . . . . .  D  ADDR  00DAH  NOT USED
+CCAPM1 . . . . . . . . . . . . . . .  D  ADDR  00DBH  NOT USED
+CCAPM2 . . . . . . . . . . . . . . .  D  ADDR  00DCH  NOT USED
+CCAPM3 . . . . . . . . . . . . . . .  D  ADDR  00DDH  NOT USED
+CCAPM4 . . . . . . . . . . . . . . .  D  ADDR  00DEH  NOT USED
+CCF0 . . . . . . . . . . . . . . . .  B  ADDR  00D8H  NOT USED
+CCF1 . . . . . . . . . . . . . . . .  B  ADDR  00D9H  NOT USED
+CCF2 . . . . . . . . . . . . . . . .  B  ADDR  00DAH  NOT USED
+CCF3 . . . . . . . . . . . . . . . .  B  ADDR  00DBH  NOT USED
+CCF4 . . . . . . . . . . . . . . . .  B  ADDR  00DCH  NOT USED
+CCON . . . . . . . . . . . . . . . .  D  ADDR  00D8H  NOT USED
+CFINT. . . . . . . . . . . . . . . .  C  ADDR  0033H  NOT USED
+CH . . . . . . . . . . . . . . . . .  D  ADDR  00F9H  NOT USED
+CKCON. . . . . . . . . . . . . . . .  D  ADDR  008FH  NOT USED
+CKCON0 . . . . . . . . . . . . . . .  D  ADDR  008FH  NOT USED
+CKRL . . . . . . . . . . . . . . . .  D  ADDR  0097H  NOT USED
+CKSEL. . . . . . . . . . . . . . . .  D  ADDR  0085H  NOT USED
+CL . . . . . . . . . . . . . . . . .  D  ADDR  00E9H  NOT USED
+CLKREG . . . . . . . . . . . . . . .  D  ADDR  008FH  NOT USED
+CMOD . . . . . . . . . . . . . . . .  D  ADDR  00D9H  NOT USED
+CPRL2. . . . . . . . . . . . . . . .  B  ADDR  00C8H  NOT USED
+CR . . . . . . . . . . . . . . . . .  B  ADDR  00DEH  NOT USED
+CT2. . . . . . . . . . . . . . . . .  B  ADDR  00C9H  NOT USED
+CY . . . . . . . . . . . . . . . . .  B  ADDR  00D7H  NOT USED
+DEL. . . . . . . . . . . . . . . . .  C  ADDR  0136H
+DELAY. . . . . . . . . . . . . . . .  C  ADDR  0134H
+DP0H . . . . . . . . . . . . . . . .  D  ADDR  0083H  NOT USED
+DP0L . . . . . . . . . . . . . . . .  D  ADDR  0082H  NOT USED
+DP1H . . . . . . . . . . . . . . . .  D  ADDR  0085H  NOT USED
+DP1L . . . . . . . . . . . . . . . .  D  ADDR  0084H  NOT USED
+DPH. . . . . . . . . . . . . . . . .  D  ADDR  0083H  NOT USED
+DPL. . . . . . . . . . . . . . . . .  D  ADDR  0082H  NOT USED
+EA . . . . . . . . . . . . . . . . .  B  ADDR  00AFH  NOT USED
+EC . . . . . . . . . . . . . . . . .  B  ADDR  00AEH  NOT USED
+EECON. . . . . . . . . . . . . . . .  D  ADDR  0096H  NOT USED
+ES . . . . . . . . . . . . . . . . .  B  ADDR  00ACH  NOT USED
+ET0. . . . . . . . . . . . . . . . .  B  ADDR  00A9H  NOT USED
+ET1. . . . . . . . . . . . . . . . .  B  ADDR  00ABH  NOT USED
+ET2. . . . . . . . . . . . . . . . .  B  ADDR  00ADH  NOT USED
+EX0. . . . . . . . . . . . . . . . .  B  ADDR  00A8H  NOT USED
+EX1. . . . . . . . . . . . . . . . .  B  ADDR  00AAH  NOT USED
+EXEN2. . . . . . . . . . . . . . . .  B  ADDR  00CBH  NOT USED
+EXF2 . . . . . . . . . . . . . . . .  B  ADDR  00CEH  NOT USED
+EXTI0. . . . . . . . . . . . . . . .  C  ADDR  0003H  NOT USED
+EXTI1. . . . . . . . . . . . . . . .  C  ADDR  0013H  NOT USED
+F0 . . . . . . . . . . . . . . . . .  B  ADDR  00D5H  NOT USED
+FE . . . . . . . . . . . . . . . . .  B  ADDR  009FH  NOT USED
+IE . . . . . . . . . . . . . . . . .  D  ADDR  00A8H
+IE0. . . . . . . . . . . . . . . . .  B  ADDR  0089H  NOT USED
+IE1. . . . . . . . . . . . . . . . .  B  ADDR  008BH  NOT USED
+INT0 . . . . . . . . . . . . . . . .  B  ADDR  00B2H  NOT USED
+INT1 . . . . . . . . . . . . . . . .  B  ADDR  00B3H  NOT USED
+IP . . . . . . . . . . . . . . . . .  D  ADDR  00B8H  NOT USED
+IPH. . . . . . . . . . . . . . . . .  D  ADDR  00B7H  NOT USED
+IPH0 . . . . . . . . . . . . . . . .  D  ADDR  00B7H  NOT USED
+IPH1 . . . . . . . . . . . . . . . .  D  ADDR  00B3H  NOT USED
+IPL0 . . . . . . . . . . . . . . . .  D  ADDR  00B8H  NOT USED
+IPL1 . . . . . . . . . . . . . . . .  D  ADDR  00B2H  NOT USED
+ISR_INT0 . . . . . . . . . . . . . .  C  ADDR  0200H
+IT0. . . . . . . . . . . . . . . . .  B  ADDR  0088H  NOT USED
+IT1. . . . . . . . . . . . . . . . .  B  ADDR  008AH  NOT USED
+KBE. . . . . . . . . . . . . . . . .  D  ADDR  009DH  NOT USED
+KBF. . . . . . . . . . . . . . . . .  D  ADDR  009EH  NOT USED
+KBLS . . . . . . . . . . . . . . . .  D  ADDR  009CH  NOT USED
+LCD_DATA . . . . . . . . . . . . . .  N  NUMB  00A0H
+LCD_E. . . . . . . . . . . . . . . .  N  NUMB  0092H
+LCD_RS . . . . . . . . . . . . . . .  N  NUMB  0090H
+LCD_RW . . . . . . . . . . . . . . .  N  NUMB  0091H
+LOOP . . . . . . . . . . . . . . . .  C  ADDR  009AH
+LOOP2. . . . . . . . . . . . . . . .  C  ADDR  00A9H
+LOOP3. . . . . . . . . . . . . . . .  C  ADDR  00B1H
+MAIN . . . . . . . . . . . . . . . .  C  ADDR  0030H
+OSCCON . . . . . . . . . . . . . . .  D  ADDR  0086H  NOT USED
+OUT. . . . . . . . . . . . . . . . .  C  ADDR  0209H  NOT USED
+OV . . . . . . . . . . . . . . . . .  B  ADDR  00D2H  NOT USED
+P. . . . . . . . . . . . . . . . . .  B  ADDR  00D0H  NOT USED
+P0 . . . . . . . . . . . . . . . . .  D  ADDR  0080H  NOT USED
+P1 . . . . . . . . . . . . . . . . .  D  ADDR  0090H  NOT USED
+P1M1 . . . . . . . . . . . . . . . .  D  ADDR  00D4H  NOT USED
+P1M2 . . . . . . . . . . . . . . . .  D  ADDR  00E2H  NOT USED
+P2 . . . . . . . . . . . . . . . . .  D  ADDR  00A0H  NOT USED
+P3 . . . . . . . . . . . . . . . . .  D  ADDR  00B0H  NOT USED
+P3M1 . . . . . . . . . . . . . . . .  D  ADDR  00D5H  NOT USED
+P3M2 . . . . . . . . . . . . . . . .  D  ADDR  00E3H  NOT USED
+P4 . . . . . . . . . . . . . . . . .  D  ADDR  00C0H  NOT USED
+P4M1 . . . . . . . . . . . . . . . .  D  ADDR  00D6H  NOT USED
+P4M2 . . . . . . . . . . . . . . . .  D  ADDR  00E4H  NOT USED
+P5 . . . . . . . . . . . . . . . . .  D  ADDR  00E8H  NOT USED
+PC . . . . . . . . . . . . . . . . .  B  ADDR  00BEH  NOT USED
+PCON . . . . . . . . . . . . . . . .  D  ADDR  0087H  NOT USED
+PPCL . . . . . . . . . . . . . . . .  B  ADDR  00BEH  NOT USED
+PS . . . . . . . . . . . . . . . . .  B  ADDR  00BCH  NOT USED
+PSL. . . . . . . . . . . . . . . . .  B  ADDR  00BCH  NOT USED
+PSW. . . . . . . . . . . . . . . . .  D  ADDR  00D0H
+PT0. . . . . . . . . . . . . . . . .  B  ADDR  00B9H  NOT USED
+PT0L . . . . . . . . . . . . . . . .  B  ADDR  00B9H  NOT USED
+PT1. . . . . . . . . . . . . . . . .  B  ADDR  00BBH  NOT USED
+PT1L . . . . . . . . . . . . . . . .  B  ADDR  00BBH  NOT USED
+PT2. . . . . . . . . . . . . . . . .  B  ADDR  00BDH  NOT USED
+PT2L . . . . . . . . . . . . . . . .  B  ADDR  00BDH  NOT USED
+PX0. . . . . . . . . . . . . . . . .  B  ADDR  00B8H  NOT USED
+PX0L . . . . . . . . . . . . . . . .  B  ADDR  00B8H  NOT USED
+PX1. . . . . . . . . . . . . . . . .  B  ADDR  00BAH  NOT USED
+PX1L . . . . . . . . . . . . . . . .  B  ADDR  00BAH  NOT USED
+RB8. . . . . . . . . . . . . . . . .  B  ADDR  009AH  NOT USED
+RCAP2H . . . . . . . . . . . . . . .  D  ADDR  00CBH  NOT USED
+RCAP2L . . . . . . . . . . . . . . .  D  ADDR  00CAH  NOT USED
+RCLK . . . . . . . . . . . . . . . .  B  ADDR  00CDH  NOT USED
+RD . . . . . . . . . . . . . . . . .  B  ADDR  00B7H  NOT USED
+REN. . . . . . . . . . . . . . . . .  B  ADDR  009CH  NOT USED
+RESET. . . . . . . . . . . . . . . .  C  ADDR  0000H  NOT USED
+RI . . . . . . . . . . . . . . . . .  B  ADDR  0098H  NOT USED
+RO . . . . . . . . . . . . . . . . .  C  ADDR  020AH
+RS0. . . . . . . . . . . . . . . . .  B  ADDR  00D3H  NOT USED
+RS1. . . . . . . . . . . . . . . . .  B  ADDR  00D4H  NOT USED
+RXD. . . . . . . . . . . . . . . . .  B  ADDR  00B0H  NOT USED
+SADDR. . . . . . . . . . . . . . . .  D  ADDR  00A9H  NOT USED
+SADDR_0. . . . . . . . . . . . . . .  D  ADDR  00A9H  NOT USED
+SADDR_1. . . . . . . . . . . . . . .  D  ADDR  00AAH  NOT USED
+SADEN. . . . . . . . . . . . . . . .  D  ADDR  00B9H  NOT USED
+SADEN_0. . . . . . . . . . . . . . .  D  ADDR  00B9H  NOT USED
+SADEN_1. . . . . . . . . . . . . . .  D  ADDR  00BAH  NOT USED
+SBUF . . . . . . . . . . . . . . . .  D  ADDR  0099H  NOT USED
+SCON . . . . . . . . . . . . . . . .  D  ADDR  0098H  NOT USED
+SINT . . . . . . . . . . . . . . . .  C  ADDR  0023H  NOT USED
+SM0. . . . . . . . . . . . . . . . .  B  ADDR  009FH  NOT USED
+SM1. . . . . . . . . . . . . . . . .  B  ADDR  009EH  NOT USED
+SM2. . . . . . . . . . . . . . . . .  B  ADDR  009DH  NOT USED
+SP . . . . . . . . . . . . . . . . .  D  ADDR  0081H  NOT USED
+SPCON. . . . . . . . . . . . . . . .  D  ADDR  00C3H  NOT USED
+SPCR . . . . . . . . . . . . . . . .  D  ADDR  00D5H  NOT USED
+SPDAT. . . . . . . . . . . . . . . .  D  ADDR  00C5H  NOT USED
+SPDR . . . . . . . . . . . . . . . .  D  ADDR  0086H  NOT USED
+SPSR . . . . . . . . . . . . . . . .  D  ADDR  00AAH  NOT USED
+SPSTA. . . . . . . . . . . . . . . .  D  ADDR  00C4H  NOT USED
+START. . . . . . . . . . . . . . . .  C  ADDR  0087H  NOT USED
+T0 . . . . . . . . . . . . . . . . .  B  ADDR  00B4H  NOT USED
+T1 . . . . . . . . . . . . . . . . .  B  ADDR  00B5H  NOT USED
+T2CON. . . . . . . . . . . . . . . .  D  ADDR  00C8H  NOT USED
+T2MOD. . . . . . . . . . . . . . . .  D  ADDR  00C9H  NOT USED
+TB8. . . . . . . . . . . . . . . . .  B  ADDR  009BH  NOT USED
+TCLK . . . . . . . . . . . . . . . .  B  ADDR  00CCH  NOT USED
+TCON . . . . . . . . . . . . . . . .  D  ADDR  0088H
+TF0. . . . . . . . . . . . . . . . .  B  ADDR  008DH
+TF1. . . . . . . . . . . . . . . . .  B  ADDR  008FH  NOT USED
+TF2. . . . . . . . . . . . . . . . .  B  ADDR  00CFH  NOT USED
+TH0. . . . . . . . . . . . . . . . .  D  ADDR  008CH
+TH1. . . . . . . . . . . . . . . . .  D  ADDR  008DH  NOT USED
+TH2. . . . . . . . . . . . . . . . .  D  ADDR  00CDH  NOT USED
+TI . . . . . . . . . . . . . . . . .  B  ADDR  0099H  NOT USED
+TIMER0 . . . . . . . . . . . . . . .  C  ADDR  000BH  NOT USED
+TIMER1 . . . . . . . . . . . . . . .  C  ADDR  001BH  NOT USED
+TIMER2 . . . . . . . . . . . . . . .  C  ADDR  002BH  NOT USED
+TL0. . . . . . . . . . . . . . . . .  D  ADDR  008AH
+TL1. . . . . . . . . . . . . . . . .  D  ADDR  008BH  NOT USED
+TL2. . . . . . . . . . . . . . . . .  D  ADDR  00CCH  NOT USED
+TMOD . . . . . . . . . . . . . . . .  D  ADDR  0089H
+TR0. . . . . . . . . . . . . . . . .  B  ADDR  008CH
+TR1. . . . . . . . . . . . . . . . .  B  ADDR  008EH  NOT USED
+TR2. . . . . . . . . . . . . . . . .  B  ADDR  00CAH  NOT USED
+TXD. . . . . . . . . . . . . . . . .  B  ADDR  00B1H  NOT USED
+WDTCON . . . . . . . . . . . . . . .  D  ADDR  00A7H  NOT USED
+WDTPRG . . . . . . . . . . . . . . .  D  ADDR  00A7H  NOT USED
+WDTRST . . . . . . . . . . . . . . .  D  ADDR  00A6H  NOT USED
+WR . . . . . . . . . . . . . . . . .  B  ADDR  00B6H  NOT USED
+WR_DR. . . . . . . . . . . . . . . .  C  ADDR  0123H
+WR_IR. . . . . . . . . . . . . . . .  C  ADDR  0112H
